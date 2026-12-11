@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+data/tabular_cache/
+report/
+.claude/

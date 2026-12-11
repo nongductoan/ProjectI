@@ -1,0 +1,4 @@
+﻿model,accuracy,precision_fake,recall_fake,f1_fake,f1_macro,fit_s,note
+Logistic Regression,0.8532,0.853,0.8533,0.8532,0.8532,,
+XGBoost,0.8277,0.8224,0.8359,0.8291,0.8277,3.7,
+TabM,0.8444,0.8367,0.8559,0.8462,0.8444,25.1,"k=32, 12 epoch, val_loss=0.3887"
