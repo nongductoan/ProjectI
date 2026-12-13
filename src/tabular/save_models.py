@@ -20,56 +20,84 @@ from src.tabular import models as M
 from src.tabular.run import metrics, split
 
 SEED = 0
+TOP_WORDS = 40
+OUT_DIR = REPORT_DIR / "tabular"
 
 
-def main():
+def save_logreg(vectorizer, tfidf_train, tfidf_test, y_train, y_test) -> dict:
+    """Huấn luyện Logistic Regression, lưu cả pipeline và bảng từ nổi bật của hai lớp."""
+    logreg = LogisticRegression(C=BASELINE_PARAMS["logreg_c"], max_iter=1000).fit(tfidf_train, y_train)
+    joblib.dump(Pipeline([("tfidf", vectorizer), ("clf", logreg)]), MODEL_DIR / "B_logreg.joblib")
+
+    vocab, coef = vectorizer.get_feature_names_out(), logreg.coef_[0]
+    order = coef.argsort()
+    fake_idx, real_idx = order[:TOP_WORDS], order[::-1][:TOP_WORDS]
+    pd.DataFrame({
+        "fake_word": vocab[fake_idx], "fake_weight": coef[fake_idx].round(3),
+        "real_word": vocab[real_idx], "real_weight": coef[real_idx].round(3),
+    }).to_csv(OUT_DIR / "top_words_logreg.csv", index=False)
+
+    return {"model": "Logistic Regression", **metrics(y_test, logreg.predict_proba(tfidf_test)[:, 1])}
+
+
+def save_xgboost(vectorizer, svd, X_train, X_test, y_train, y_test):
+    probs, fit_s, _, _, model = M.run_xgboost(X_train, y_train, X_test, SEED, return_model=True)
+    joblib.dump({"vec": vectorizer, "svd": svd, "model": model}, MODEL_DIR / "B_xgb.joblib")
+    return {"model": "XGBoost", "fit_s": round(fit_s, 1), **metrics(y_test, probs)}, model
+
+
+def save_tabm(vectorizer, svd, X_train, X_test, y_train, y_test) -> dict:
+    probs, fit_s, _, note, (net, scaler) = M.run_tabm(X_train, y_train, X_test, SEED, return_model=True)
+    state_dict = {name: tensor.cpu() for name, tensor in net.state_dict().items()}
+    joblib.dump(
+        {"vec": vectorizer, "svd": svd, "qt": scaler, "state_dict": state_dict, "n_features": X_train.shape[1]},
+        MODEL_DIR / "B_tabm.joblib",
+    )
+    return {"model": "TabM", "fit_s": round(fit_s, 1), "note": note, **metrics(y_test, probs)}
+
+
+def save_importance(xgb_model) -> None:
+    """Độ quan trọng (gain) của từng cột trong XGBoost, và phần của khối đặc trưng phong cách."""
+    gain = xgb_model.get_booster().get_score(importance_type="gain")
+    names = F.STYLE_COLS + [f"svd_{i}" for i in range(F.SVD_DIM)]
+    importance = pd.DataFrame({
+        "feature": names,
+        "gain": [gain.get(f"f{i}", 0.0) for i in range(len(names))],
+    })
+    importance["gain_share"] = importance["gain"] / importance["gain"].sum()
+    importance.sort_values("gain", ascending=False).to_csv(OUT_DIR / "importance_xgb_style_svd.csv", index=False)
+
+    style_share = importance[importance.feature.isin(F.STYLE_COLS)].gain_share.sum()
+    print(f"Importance: khối phong cách chiếm {style_share:.1%}")
+
+
+def main() -> None:
     df = F.load_data()
-    style, y, texts, groups = F.get_style(df), df["label"].values, df["text"].values, df["group"].values
-    idx_tr, idx_te = split(y, SEED, groups)
-    ytr, yte = y[idx_tr], y[idx_te]
+    style, labels = F.get_style(df), df["label"].values
+    texts, groups = df["text"].values, df["group"].values
+    idx_train, idx_test = split(labels, SEED, groups)
+    y_train, y_test = labels[idx_train], labels[idx_test]
     MODEL_DIR.mkdir(exist_ok=True)
-    out_dir = REPORT_DIR / "tabular"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    vec = TfidfVectorizer(**F.TFIDF_KW)
-    Ttr, Tte = vec.fit_transform(texts[idx_tr]), None
-    Tte = vec.transform(texts[idx_te])
-    rows = []
-
-    lr = LogisticRegression(C=BASELINE_PARAMS["logreg_c"], max_iter=1000).fit(Ttr, ytr)
-    joblib.dump(Pipeline([("tfidf", vec), ("clf", lr)]), MODEL_DIR / "B_logreg.joblib")
-    rows.append(dict(model="Logistic Regression", **metrics(yte, lr.predict_proba(Tte)[:, 1])))
-    vocab, coef = vec.get_feature_names_out(), lr.coef_[0]
-    o = coef.argsort()
-    pd.DataFrame({"fake_word": vocab[o[:40]], "fake_weight": coef[o[:40]].round(3),
-                  "real_word": vocab[o[::-1][:40]], "real_weight": coef[o[::-1][:40]].round(3)}
-                 ).to_csv(out_dir / "top_words_logreg.csv", index=False)
+    vectorizer = TfidfVectorizer(**F.TFIDF_KW)
+    tfidf_train = vectorizer.fit_transform(texts[idx_train])
+    tfidf_test = vectorizer.transform(texts[idx_test])
+    results = [save_logreg(vectorizer, tfidf_train, tfidf_test, y_train, y_test)]
 
     # Bảng [phong cách | SVD] cho XGBoost và TabM
-    svd = TruncatedSVD(n_components=F.SVD_DIM, random_state=SEED).fit(Ttr)
-    Xtr = np.hstack([style[idx_tr], svd.transform(Ttr).astype(np.float32)])
-    Xte = np.hstack([style[idx_te], svd.transform(Tte).astype(np.float32)])
+    svd = TruncatedSVD(n_components=F.SVD_DIM, random_state=SEED).fit(tfidf_train)
+    X_train = np.hstack([style[idx_train], svd.transform(tfidf_train).astype(np.float32)])
+    X_test = np.hstack([style[idx_test], svd.transform(tfidf_test).astype(np.float32)])
 
-    p, fit, _, _, xgb = M.run_xgboost(Xtr, ytr, Xte, SEED, return_model=True)
-    joblib.dump({"vec": vec, "svd": svd, "model": xgb}, MODEL_DIR / "B_xgb.joblib")
-    rows.append(dict(model="XGBoost", fit_s=round(fit, 1), **metrics(yte, p)))
+    xgb_result, xgb_model = save_xgboost(vectorizer, svd, X_train, X_test, y_train, y_test)
+    results.append(xgb_result)
+    results.append(save_tabm(vectorizer, svd, X_train, X_test, y_train, y_test))
+    save_importance(xgb_model)
 
-    p, fit, _, note, (net, qt) = M.run_tabm(Xtr, ytr, Xte, SEED, return_model=True)
-    state = {k: v.cpu() for k, v in net.state_dict().items()}
-    joblib.dump({"vec": vec, "svd": svd, "qt": qt, "state_dict": state, "n_features": Xtr.shape[1]},
-                MODEL_DIR / "B_tabm.joblib")
-    rows.append(dict(model="TabM", fit_s=round(fit, 1), note=note, **metrics(yte, p)))
-
-    gain = xgb.get_booster().get_score(importance_type="gain")
-    names = F.STYLE_COLS + [f"svd_{i}" for i in range(F.SVD_DIM)]
-    imp = pd.DataFrame({"feature": names, "gain": [gain.get(f"f{i}", 0.0) for i in range(len(names))]})
-    imp["gain_share"] = imp["gain"] / imp["gain"].sum()
-    imp.sort_values("gain", ascending=False).to_csv(out_dir / "importance_xgb_style_svd.csv", index=False)
-    print(f"Importance: khối phong cách chiếm {imp[imp.feature.isin(F.STYLE_COLS)].gain_share.sum():.1%}")
-
-    out = pd.DataFrame(rows)
-    out.round(4).to_csv(out_dir / "saved_models_test.csv", index=False, encoding="utf-8-sig")
-    print(out.round(4).to_string(index=False))
+    table = pd.DataFrame(results).round(4)
+    table.to_csv(OUT_DIR / "saved_models_test.csv", index=False, encoding="utf-8-sig")
+    print(table.to_string(index=False))
 
 
 if __name__ == "__main__":

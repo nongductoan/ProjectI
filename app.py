@@ -47,7 +47,7 @@ SAMPLES = {
         "and the corrupt establishment is terrified of what happens next."),
 }
 
-st.markdown(f"""
+PAGE_CSS = f"""
 <style>
   .block-container {{ padding-top: 1.6rem; padding-bottom: 2rem; max-width: 1200px; }}
   #MainMenu, footer {{ visibility: hidden; }}
@@ -95,7 +95,9 @@ st.markdown(f"""
   .kpi .s {{ font-size: .78rem; color: #6b7280; }}
   .foot {{ text-align: center; color: #9ca3af; font-size: .8rem; margin-top: 2rem; }}
 </style>
-""", unsafe_allow_html=True)
+"""
+
+st.markdown(PAGE_CSS, unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------- Dữ liệu và mô hình

@@ -14,18 +14,17 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
-RAW = ROOT / "data"
-OUT = RAW / "clean"
+RAW_DIR = ROOT / "data"
+OUT_DIR = RAW_DIR / "clean"
 MIN_WORDS = 10
 MISINFO_MIN_WORDS = 50
-
-URL = re.compile(r"https?://\S+|www\.\S+|pic\.twitter\.com/\S+")
-
-
-SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
+MIN_ENGLISH_RATIO = 0.10   # nếu dưới 10% số từ là từ thông dụng tiếng Anh thì coi là bài tiếng nước ngoài
 # Nếu hơn 3 bài có phần cuối giống hệt nhau thì đó thường là chân trang chung của website,
 # chứ không phải bài bị trùng. Xem hàm dedup.
 MAX_TAIL_GROUP = 3
+
+URL = re.compile(r"https?://\S+|www\.\S+|pic\.twitter\.com/\S+")
+SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 
 def finish(text: str) -> str:
@@ -134,7 +133,7 @@ def to_ascii(text: str) -> str:
 
 
 def clean_en(text: str) -> str:
-    """Làm sạch một bài tiếng Anh. predict.py cũng dùng đúng hàm này cho văn bản người dùng nhập vào."""
+    """Làm sạch một bài tiếng Anh."""
     text = unicodedata.normalize("NFKC", str(text))
     text = URL.sub(" ", text)
     text = text.replace("’", "'").replace("‘", "'")
@@ -150,9 +149,6 @@ def clean_en(text: str) -> str:
     return finish(text)
 
 
-MIN_ENGLISH_RATIO = 0.10   # nếu dưới 10% số từ là từ thông dụng tiếng Anh thì coi là bài tiếng nước ngoài
-
-
 def english_ratio(text: str) -> float:
     """Tỉ lệ số từ là stopword tiếng Anh (the, and, of...) trong bài.
     Bài tiếng Anh bình thường có khoảng 30% đến 50%, bài tiếng Pháp hay Đức thì gần như bằng 0."""
@@ -161,9 +157,9 @@ def english_ratio(text: str) -> float:
     return sum(w in ENGLISH_STOP_WORDS for w in words) / max(1, len(words))
 
 
-def clean_all_misinfo():
+def clean_all_misinfo() -> None:
     # Bộ Misinfo đã chứa sẵn ISOT và fake_or_real_news.csv, nên không gộp thêm hai bộ đó.
-    src = RAW / "data_new"
+    src = RAW_DIR / "data_new"
     df = pd.concat([pd.read_csv(src / "DataSet_Misinfo_TRUE.csv").assign(label=1),
                     pd.read_csv(src / "DataSet_Misinfo_FAKE.csv").assign(label=0)], ignore_index=True)
     df = df.dropna(subset=["text"])
@@ -174,15 +170,15 @@ def clean_all_misinfo():
     # Dùng ngưỡng 50 từ vì tin giả có rất nhiều bình luận ngắn (17,7% số bài dưới 50 từ,
     # trong khi tin thật chỉ 3,5%). Để lại thì model sẽ học "bài ngắn là tin giả".
     df = dedup(df[["text", "label"]], "misinfo", min_words=MISINFO_MIN_WORDS)
-    OUT.mkdir(exist_ok=True)
-    df.to_csv(OUT / "en_misinfo_clean.csv", index=False, encoding="utf-8")
+    OUT_DIR.mkdir(exist_ok=True)
+    df.to_csv(OUT_DIR / "en_misinfo_clean.csv", index=False, encoding="utf-8")
 
 
 def main():
     clean_all_misinfo()
-    d = pd.read_csv(OUT / "en_misinfo_clean.csv")
-    c = d["label"].value_counts().sort_index().to_dict()
-    print(f"en_misinfo_clean.csv {len(d):6d} bài | giả(0)={c.get(0, 0)} thật(1)={c.get(1, 0)}")
+    cleaned = pd.read_csv(OUT_DIR / "en_misinfo_clean.csv")
+    counts = cleaned["label"].value_counts().sort_index().to_dict()
+    print(f"en_misinfo_clean.csv {len(cleaned):6d} bài | giả(0)={counts.get(0, 0)} thật(1)={counts.get(1, 0)}")
 
 
 if __name__ == "__main__":

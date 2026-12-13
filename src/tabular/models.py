@@ -1,74 +1,149 @@
 import time
-
 import numpy as np
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import QuantileTransformer
 
 
-def _device() -> str:
+def _get_device() -> str:
     import torch
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def run_xgboost(Xtr, ytr, Xte, seed, return_model=False):
+def run_xgboost(X_train, y_train, X_test, seed: int, return_model: bool = False):
+    """Huấn luyện và đánh giá mô hình XGBoost trên đặc trưng dạng bảng."""
     from xgboost import XGBClassifier
-    m = XGBClassifier(n_estimators=400, max_depth=5, learning_rate=0.05, subsample=0.8,
-                      colsample_bytree=0.5, tree_method="hist", device=_device(),
-                      random_state=seed, eval_metric="logloss")
-    t0 = time.time(); m.fit(Xtr, ytr); fit = time.time() - t0
-    t0 = time.time(); p = m.predict_proba(Xte)[:, 1]; pred = time.time() - t0
-    return (p, fit, pred, "", m) if return_model else (p, fit, pred, "")
+
+    model = XGBClassifier(
+        n_estimators=400,
+        max_depth=5,
+        learning_rate=0.05,
+        subsample=0.8,
+        colsample_bytree=0.5,
+        tree_method="hist",
+        device=_get_device(),
+        random_state=seed,
+        eval_metric="logloss",
+    )
+
+    t0 = time.perf_counter()
+    model.fit(X_train, y_train)
+    fit_seconds = time.perf_counter() - t0
+
+    t1 = time.perf_counter()
+    test_probs = model.predict_proba(X_test)[:, 1]
+    pred_seconds = time.perf_counter() - t1
+
+    if return_model:
+        return test_probs, fit_seconds, pred_seconds, "", model
+    return test_probs, fit_seconds, pred_seconds, ""
 
 
-def run_tabm(Xtr, ytr, Xte, seed, lr=2e-3, wd=3e-4, batch=256, max_epochs=60, patience=6,
-             return_model=False):
+def run_tabm(
+    X_train,
+    y_train,
+    X_test,
+    seed: int,
+    lr: float = 2e-3,
+    wd: float = 3e-4,
+    batch_size: int = 256,
+    max_epochs: int = 60,
+    patience: int = 6,
+    return_model: bool = False,
+):
+    """Huấn luyện và đánh giá mô hình mạng nơ-ron TabM với QuantileTransformer."""
     import torch
     import torch.nn.functional as F
     from tabm import TabM
-    torch.manual_seed(seed); np.random.seed(seed)
-    dev = torch.device(_device())
-    t0 = time.time()
-    # Tách 10% train làm validation (dừng sớm); scaler fit trên phần train còn lại
-    itr, iva = train_test_split(np.arange(len(Xtr)), test_size=0.1, stratify=ytr, random_state=seed)
-    qt = QuantileTransformer(output_distribution="normal", n_quantiles=1000, subsample=200_000,
-                             random_state=seed)
-    A = torch.tensor(qt.fit_transform(Xtr[itr]), dtype=torch.float32, device=dev)
-    V = torch.tensor(qt.transform(Xtr[iva]), dtype=torch.float32, device=dev)
-    T = torch.tensor(qt.transform(Xte), dtype=torch.float32, device=dev)
-    ya = torch.tensor(ytr[itr], dtype=torch.float32, device=dev)
-    yv = torch.tensor(ytr[iva], dtype=torch.float32, device=dev)
 
-    model = TabM.make(n_num_features=Xtr.shape[1], d_out=1).to(dev)
-    k = model(A[:2]).shape[1]
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    device = torch.device(_get_device())
 
-    def loss_fn(x, y):   # BCE cho từng trong k đầu ra rồi mới lấy trung bình
-        logits = model(x).squeeze(-1)                          # (B, k)
-        return F.binary_cross_entropy_with_logits(logits, y[:, None].expand(-1, k))
+    t0 = time.perf_counter()
 
-    best, best_state, bad, epochs = float("inf"), None, 0, 0
-    for ep in range(max_epochs):
-        model.train(); epochs = ep + 1
-        perm = torch.randperm(len(A), device=dev)
-        for i in range(0, len(A), batch):
-            b = perm[i:i + batch]
-            opt.zero_grad(); loss_fn(A[b], ya[b]).backward(); opt.step()
+    # 1. Tách 10% tập train làm validation để dừng sớm; chỉ fit scaler trên 90% train
+    idx_train, idx_val = train_test_split(
+        np.arange(len(X_train)),
+        test_size=0.1,
+        stratify=y_train,
+        random_state=seed,
+    )
+    scaler = QuantileTransformer(
+        output_distribution="normal",
+        n_quantiles=1000,
+        subsample=200_000,
+        random_state=seed,
+    )
+
+    X_tr_tensor = torch.tensor(scaler.fit_transform(X_train[idx_train]), dtype=torch.float32, device=device)
+    X_va_tensor = torch.tensor(scaler.transform(X_train[idx_val]), dtype=torch.float32, device=device)
+    X_te_tensor = torch.tensor(scaler.transform(X_test), dtype=torch.float32, device=device)
+
+    y_tr_tensor = torch.tensor(y_train[idx_train], dtype=torch.float32, device=device)
+    y_va_tensor = torch.tensor(y_train[idx_val], dtype=torch.float32, device=device)
+
+    # 2. Khởi tạo TabM (k thành viên ensemble) và optimizer
+    model = TabM.make(n_num_features=X_train.shape[1], d_out=1).to(device)
+    n_ensemble = model(X_tr_tensor[:2]).shape[1]
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
+
+    def compute_loss(x_batch, y_batch):
+        # Tính BCE riêng cho từng thành viên trong k đầu ra trước khi lấy trung bình
+        logits = model(x_batch).squeeze(-1)  # Shape: (batch_size, n_ensemble)
+        targets = y_batch[:, None].expand(-1, n_ensemble)
+        return F.binary_cross_entropy_with_logits(logits, targets)
+
+    # 3. Vòng lặp huấn luyện kèm Early Stopping
+    best_val_loss = float("inf")
+    best_weights = None
+    epochs_no_improve = 0
+    epochs_ran = 0
+
+    for epoch in range(max_epochs):
+        model.train()
+        epochs_ran = epoch + 1
+        perm = torch.randperm(len(X_tr_tensor), device=device)
+
+        for start in range(0, len(X_tr_tensor), batch_size):
+            batch_idx = perm[start : start + batch_size]
+            optimizer.zero_grad()
+            loss = compute_loss(X_tr_tensor[batch_idx], y_tr_tensor[batch_idx])
+            loss.backward()
+            optimizer.step()
+
         model.eval()
         with torch.no_grad():
-            vl = sum(loss_fn(V[i:i + 2048], yv[i:i + 2048]).item() * len(V[i:i + 2048])
-                     for i in range(0, len(V), 2048)) / len(V)
-        if vl < best - 1e-5:
-            best, bad = vl, 0
-            best_state = {n: v.detach().clone() for n, v in model.state_dict().items()}
+            total_val_loss = sum(
+                compute_loss(X_va_tensor[i : i + 2048], y_va_tensor[i : i + 2048]).item()
+                * len(X_va_tensor[i : i + 2048])
+                for i in range(0, len(X_va_tensor), 2048)
+            )
+            val_loss = total_val_loss / len(X_va_tensor)
+
+        if val_loss < best_val_loss - 1e-5:
+            best_val_loss = val_loss
+            epochs_no_improve = 0
+            best_weights = {k: v.detach().clone() for k, v in model.state_dict().items()}
         else:
-            bad += 1
-            if bad >= patience:
+            epochs_no_improve += 1
+            if epochs_no_improve >= patience:
                 break
-    model.load_state_dict(best_state)
-    fit = time.time() - t0
-    t0 = time.time(); model.eval()
-    with torch.no_grad():   # sigmoid từng thành viên rồi mới trung bình xác suất
-        p = torch.cat([torch.sigmoid(model(T[i:i + 2048]).squeeze(-1)).mean(1)
-                       for i in range(0, len(T), 2048)]).cpu().numpy()
-    pred, note = time.time() - t0, f"k={k}, {epochs} epoch, val_loss={best:.4f}"
-    return (p, fit, pred, note, (model, qt)) if return_model else (p, fit, pred, note)
+
+    model.load_state_dict(best_weights)
+    fit_seconds = time.perf_counter() - t0
+
+    # 4. Dự đoán trên tập Test (sigmoid từng thành viên rồi mới trung bình xác suất)
+    t1 = time.perf_counter()
+    model.eval()
+    with torch.no_grad():
+        test_probs = torch.cat([
+            torch.sigmoid(model(X_te_tensor[i : i + 2048]).squeeze(-1)).mean(dim=1)
+            for i in range(0, len(X_te_tensor), 2048)
+        ]).cpu().numpy()
+
+    pred_seconds = time.perf_counter() - t1
+    summary_note = f"k={n_ensemble}, {epochs_ran} epoch, val_loss={best_val_loss:.4f}"
+
+    if return_model:
+        return test_probs, fit_seconds, pred_seconds, summary_note, (model, scaler)
+    return test_probs, fit_seconds, pred_seconds, summary_note

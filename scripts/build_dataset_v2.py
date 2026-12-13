@@ -1,19 +1,11 @@
-"""Dựng bộ dữ liệu v2: loại các "đường tắt" (dấu vết nguồn tin) để mô hình buộc phải học từ nội dung.
+"""Dựng bộ dữ liệu v2 từ data/clean/en_misinfo_clean.csv (đầu ra của clean_data.py).
 
-Chạy:  python scripts/build_dataset_v2.py        (khoảng 10 phút)
-Đầu vào : data/clean/en_misinfo_clean.csv   (đã qua clean_data.py: bỏ trùng, ký tự lạ, tên hãng tin dạng thẻ...)
-Đầu ra  : data/clean_v2/en_v2.csv            (cột: text, label, group, topic)
-
-Các bước (thứ tự rất quan trọng):
-  1. Xoá HẲN (không đổi tên) tên báo, ngày trong tuần, tháng, năm, thực thể HTML, @ và #.
-  2. Chuẩn hoá dấu câu: chữ thường, ! và ? thành dấu chấm, chỉ giữ chữ, số, dấu chấm và dấu phẩy.
-     Lý do: tin giả của bộ ISOT bị lọc hết ký tự ngoài ASCII khi thu thập nên mất ngoặc kép; không khôi phục
-     được, cách duy nhất là bỏ ngoặc kép (và các dấu chênh lệch khác) ở cả hai lớp.
-  3. Bỏ câu đầu (dateline, câu mở đầu kiểu hãng tin) rồi lấy đúng N_WORDS từ kế tiếp:
-     cắt luôn phần đuôi/chân trang và làm mọi bài dài bằng nhau.
-  4. Cân bằng chủ đề: gom bài thành K_TOPICS cụm; trong mỗi cụm lấy số bài Fake bằng số bài Real.
-     Nhờ đó từ vựng chủ đề (tin thế giới, bầu cử...) không còn đoán được nhãn.
-  5. Gom bài gần trùng (cosine > DUP_COS) thành nhóm để chia train/test THEO NHÓM.
+Chạy:  python scripts/build_dataset_v2.py
+Các bước:
+  1-3. Xoá chi tiết đoán nguồn và thời điểm, chuẩn hoá chữ, bỏ câu đầu rồi lấy đúng N_WORDS từ.
+  4.   Chia bài thành K_TOPICS cụm chủ đề (K-Means, không dùng nhãn), mỗi cụm lấy số bài giả bằng số bài thật.
+  5.   Gom các bài gần trùng (cosine TF-IDF > DUP_COS) vào cùng một `group` để không bị chia sang hai phía train/test.
+Đầu ra: data/clean_v2/en_v2.csv (cột text, label, group, topic).
 """
 import argparse
 import re
@@ -33,82 +25,117 @@ sys.path.insert(0, str(ROOT))
 from src.masking import (MAY_MARCH_RE, MEDIA_RE, MEDIA_UPPER, MONTH_RE, WEEKDAY_RE,  # noqa: E402
                          YEAR_RE)
 
-SRC = ROOT / "data" / "clean" / "en_misinfo_clean.csv"
-OUT = ROOT / "data" / "clean_v2" / "en_v2.csv"
-N_WORDS, K_TOPICS, MIN_PER_CLASS, DUP_COS, SEED = 200, 40, 40, 0.6, 0
+SRC_PATH = ROOT / "data" / "clean" / "en_misinfo_clean.csv"
+OUT_PATH = ROOT / "data" / "clean_v2" / "en_v2.csv"
 
-HTML = re.compile(r"&\s*(nbsp|amp|quot|lt|gt|#\d+)\s*;", re.I)
+N_WORDS = 200          # số từ mỗi bài
+K_TOPICS = 40          # số cụm chủ đề
+MIN_PER_CLASS = 40     # cụm có ít hơn ngần này bài ở một lớp thì bị loại
+DUP_COS = 0.6          # ngưỡng cosine để coi hai bài là gần trùng
+SEED = 0
+TOPIC_SVD_DIM = 100    # chỉ dùng để chia cụm chủ đề, khác với SVD 200 chiều của đặc trưng mô hình
+SIMILARITY_CHUNK = 2000
+
+HTML_ENTITY = re.compile(r"&\s*(nbsp|amp|quot|lt|gt|#\d+)\s*;", re.I)
 HANDLE = re.compile(r"[@#]\s*\w+")
 LEAD_ON = re.compile(r"\b(on|last|next|this|every|each)\s+(?=(?:monday|tuesday|wednesday|thursday|friday|"
                      r"saturday|sunday)s?\b)", re.I)
 SENT = re.compile(r"(?<=[.!?])\s+")
 
 
-def scrub(t: str) -> str:
-    """Bước 1: xoá chi tiết cho phép đoán nguồn và thời điểm."""
-    t = HANDLE.sub(" ", HTML.sub(" ", t))
-    t = LEAD_ON.sub(" ", t)
-    for rx in (MEDIA_UPPER, MEDIA_RE, WEEKDAY_RE, MAY_MARCH_RE, MONTH_RE, YEAR_RE):
-        t = rx.sub(" ", t)
-    return t
+def scrub(text: str) -> str:
+    """Xoá chi tiết cho phép đoán nguồn và thời điểm."""
+    text = HANDLE.sub(" ", HTML_ENTITY.sub(" ", text))
+    text = LEAD_ON.sub(" ", text)
+    for pattern in (MEDIA_UPPER, MEDIA_RE, WEEKDAY_RE, MAY_MARCH_RE, MONTH_RE, YEAR_RE):
+        text = pattern.sub(" ", text)
+    return text
 
 
-def normalize(t: str) -> str:
-    """Bước 2: chỉ còn chữ thường, số, dấu chấm và dấu phẩy; dấu câu dính vào từ đứng trước."""
-    t = re.sub(r"[!?]+", ".", t.lower())
-    t = re.sub(r"[^a-z0-9.,\s]", " ", t)
-    return " ".join(re.sub(r"\s*([.,])\s*(?:[.,]\s*)*", r"\1 ", t).split())
+def normalize(text: str) -> str:
+    """Chỉ còn chữ thường, số, dấu chấm và dấu phẩy; dấu câu dính vào từ đứng trước."""
+    text = re.sub(r"[!?]+", ".", text.lower())
+    text = re.sub(r"[^a-z0-9.,\s]", " ", text)
+    return " ".join(re.sub(r"\s*([.,])\s*(?:[.,]\s*)*", r"\1 ", text).split())
 
 
-def window(t: str):
-    """Bước 3: bỏ câu đầu, lấy N_WORDS từ kế tiếp; None nếu bài không đủ dài."""
-    s = SENT.split(t)
-    w = " ".join(s[1:] if len(s) > 1 else s).split()
-    return " ".join(w[:N_WORDS]) if len(w) >= N_WORDS else None
+def window(text: str, n_words: int = N_WORDS):
+    """Bỏ câu đầu, lấy n_words từ kế tiếp; None nếu bài không đủ dài."""
+    sentences = SENT.split(text)
+    words = " ".join(sentences[1:] if len(sentences) > 1 else sentences).split()
+    return " ".join(words[:n_words]) if len(words) >= n_words else None
 
 
-def main():
-    global N_WORDS, OUT
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--words", type=int, default=N_WORDS, help="số từ mỗi bài (mặc định 200)")
-    ap.add_argument("--out", type=Path, default=OUT)
-    a = ap.parse_args()
-    N_WORDS, OUT = a.words, a.out
-    df = pd.read_csv(SRC).dropna(subset=["text"])
-    print(f"Đầu vào: {len(df)} bài {df.label.value_counts().to_dict()}", flush=True)
-    df["text"] = [window(normalize(scrub(t))) for t in df.text]
+def label_counts(df: pd.DataFrame) -> dict:
+    return df.label.value_counts().to_dict()
+
+
+def assign_topics(texts: pd.Series) -> np.ndarray:
+    """Phân bài thành K_TOPICS cụm theo nội dung (TF-IDF, SVD, K-Means), không dùng nhãn."""
+    tfidf = TfidfVectorizer(stop_words="english", min_df=10, max_features=30000, sublinear_tf=True)
+    reduced = TruncatedSVD(TOPIC_SVD_DIM, random_state=SEED).fit_transform(tfidf.fit_transform(texts))
+    reduced /= np.linalg.norm(reduced, axis=1, keepdims=True) + 1e-9
+    kmeans = MiniBatchKMeans(K_TOPICS, random_state=SEED, n_init=5, batch_size=4096)
+    return kmeans.fit_predict(reduced)
+
+
+def balance_by_topic(df: pd.DataFrame) -> tuple[pd.DataFrame, list]:
+    """Trong mỗi cụm lấy số bài giả bằng số bài thật; bỏ cụm có một lớp quá ít bài."""
+    rng = np.random.RandomState(SEED)
+    keep, dropped = [], []
+    for topic, group in df.groupby("topic"):
+        n_fake, n_real = int((group.label == 0).sum()), int((group.label == 1).sum())
+        if min(n_fake, n_real) < MIN_PER_CLASS:
+            dropped.append((int(topic), n_fake, n_real))
+            continue
+        for label in (0, 1):
+            keep += list(rng.choice(group.index[group.label == label], min(n_fake, n_real), replace=False))
+    return df.loc[sorted(keep)].reset_index(drop=True), dropped
+
+
+def assign_duplicate_groups(texts: pd.Series) -> np.ndarray:
+    """Gom các bài có cosine TF-IDF > DUP_COS vào cùng một nhóm (thành phần liên thông)."""
+    tfidf = TfidfVectorizer(stop_words="english", min_df=3, sublinear_tf=True).fit_transform(texts)
+    n = tfidf.shape[0]
+    rows, cols = [], []
+    for start in range(0, n, SIMILARITY_CHUNK):
+        similarity = (tfidf[start:start + SIMILARITY_CHUNK] @ tfidf.T).toarray()
+        similarity[np.arange(similarity.shape[0]), np.arange(start, start + similarity.shape[0])] = 0
+        r, c = np.where(similarity > DUP_COS)
+        rows += list(r + start)
+        cols += list(c)
+    graph = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+    return connected_components(graph, directed=False)[1]
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--words", type=int, default=N_WORDS, help="số từ mỗi bài (mặc định 200)")
+    parser.add_argument("--out", type=Path, default=OUT_PATH)
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    df = pd.read_csv(SRC_PATH).dropna(subset=["text"])
+    print(f"Đầu vào: {len(df)} bài {label_counts(df)}", flush=True)
+
+    df["text"] = [window(normalize(scrub(t)), args.words) for t in df.text]
     df = df.dropna(subset=["text"]).reset_index(drop=True)
-    print(f"Sau bước 1-3 (cửa sổ {N_WORDS} từ): {len(df)} bài {df.label.value_counts().to_dict()}", flush=True)
+    print(f"Sau bước 1-3 (cửa sổ {args.words} từ): {len(df)} bài {label_counts(df)}", flush=True)
 
-    vec = TfidfVectorizer(stop_words="english", min_df=10, max_features=30000, sublinear_tf=True)
-    X = vec.fit_transform(df.text)
-    Z = TruncatedSVD(100, random_state=SEED).fit_transform(X)
-    Z /= np.linalg.norm(Z, axis=1, keepdims=True) + 1e-9
-    df["topic"] = MiniBatchKMeans(K_TOPICS, random_state=SEED, n_init=5, batch_size=4096).fit_predict(Z)
-    rng, keep, dropped = np.random.RandomState(SEED), [], []
-    for c, g in df.groupby("topic"):
-        n0, n1 = int((g.label == 0).sum()), int((g.label == 1).sum())
-        if min(n0, n1) < MIN_PER_CLASS:
-            dropped.append((int(c), n0, n1)); continue
-        for lab in (0, 1):
-            keep += list(rng.choice(g.index[g.label == lab], min(n0, n1), replace=False))
-    df = df.loc[sorted(keep)].reset_index(drop=True)
-    print(f"Sau cân bằng chủ đề: {len(df)} bài {df.label.value_counts().to_dict()} | cụm bị loại (cụm, Fake, Real): {dropped}",
-          flush=True)
+    df["topic"] = assign_topics(df.text)
+    df, dropped = balance_by_topic(df)
+    print(f"Sau cân bằng chủ đề: {len(df)} bài {label_counts(df)} | "
+          f"cụm bị loại (cụm, Fake, Real): {dropped}", flush=True)
 
-    T = TfidfVectorizer(stop_words="english", min_df=3, sublinear_tf=True).fit_transform(df.text)
-    n, rows, cols = T.shape[0], [], []
-    for i in range(0, n, 2000):
-        S = (T[i:i + 2000] @ T.T).toarray()
-        S[np.arange(S.shape[0]), np.arange(i, i + S.shape[0])] = 0
-        r, c = np.where(S > DUP_COS)
-        rows += list(r + i); cols += list(c)
-    df["group"] = connected_components(coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n)),
-                                       directed=False)[1]
-    print(f"{df.group.nunique()} nhóm cho {n} bài ({n - df.group.nunique()} bài là bản gần trùng)")
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    df[["text", "label", "group", "topic"]].to_csv(OUT, index=False)
-    print(f"Đã ghi {OUT}")
+    df["group"] = assign_duplicate_groups(df.text)
+    n_groups = df.group.nunique()
+    print(f"{n_groups} nhóm cho {len(df)} bài ({len(df) - n_groups} bài là bản gần trùng)")
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    df[["text", "label", "group", "topic"]].to_csv(args.out, index=False)
+    print(f"Đã ghi {args.out}")
 
 
 if __name__ == "__main__":
