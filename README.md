@@ -37,32 +37,32 @@ Mô hình chỉ được nhìn một phần nhỏ của bài; càng gần 0,50 (
 | 5 từ đầu bài | 0,669 |
 | 5 từ cuối bài | 0,557 |
 | Dấu câu, chữ số, chữ hoa | 0,591 |
-| 19 đặc trưng phong cách | 0,642 |
+| 9 đặc trưng phong cách | 0,642 |
 | Toàn văn TF-IDF (tham chiếu) | 0,853 |
 
-Khối đặc trưng phong cách chiếm **10,1%** tổng gain của XGBoost (`importance_xgb_style_svd.csv`).
+Khối đặc trưng phong cách chiếm **9,5%** tổng gain của XGBoost (`importance_xgb_style_svd.csv`).
 
 ## 3. Ba mô hình và kết quả (`reports/tabular/summary.csv`, 3 seed, trung bình ± độ lệch chuẩn)
 | # | Mô hình | Đặc trưng | File đã lưu |
 |---|---|---|---|
 | 1 | Logistic Regression (baseline) | TF-IDF thưa (30.000 cột) | `models/B_logreg.joblib` |
-| 2 | XGBoost | bảng 219 cột: 19 đặc trưng phong cách + 200 cột SVD của TF-IDF | `models/B_xgb.joblib` |
-| 3 | TabM | cùng bảng 219 cột | `models/B_tabm.joblib` |
+| 2 | XGBoost | bảng 209 cột: 9 đặc trưng phong cách + 200 cột SVD của TF-IDF | `models/B_xgb.joblib` |
+| 3 | TabM | cùng bảng 209 cột | `models/B_tabm.joblib` |
 
 Chia train/test ~80/20 phân tầng theo nhóm, lặp 3 seed (0, 1, 2). Mọi bước học từ dữ liệu (TF-IDF, SVD, scaler)
 chỉ fit trên train. XGBoost và TabM được chạy cả với bảng chỉ có SVD để biết đặc trưng phong cách đóng góp gì.
 
 | Mô hình | Đặc trưng | Accuracy | F1 fake | F1 macro | Thời gian tổng (s) |
 |---|---|---|---|---|---|
-| Logistic Regression | TF-IDF thưa | 0,8516 ± 0,0030 | 0,8519 ± 0,0022 | 0,8516 | 38 |
-| TabM | phong cách + SVD | 0,8467 ± 0,0060 | 0,8488 ± 0,0049 | 0,8466 | 137 |
-| TabM | chỉ SVD | 0,8373 ± 0,0074 | 0,8386 ± 0,0044 | 0,8372 | 88 |
-| XGBoost | phong cách + SVD | 0,8295 ± 0,0045 | 0,8309 ± 0,0033 | 0,8295 | 114 |
-| XGBoost | chỉ SVD | 0,8218 ± 0,0051 | 0,8226 ± 0,0039 | 0,8218 | 69 |
+| Logistic Regression | TF-IDF thưa | 0,8516 ± 0,0030 | 0,8519 ± 0,0022 | 0,8516 | 34 |
+| TabM | phong cách + SVD | 0,8487 ± 0,0069 | 0,8506 ± 0,0046 | 0,8486 | 157 |
+| TabM | chỉ SVD | 0,8373 ± 0,0074 | 0,8386 ± 0,0044 | 0,8372 | 135 |
+| XGBoost | phong cách + SVD | 0,8296 ± 0,0064 | 0,8308 ± 0,0048 | 0,8296 | 137 |
+| XGBoost | chỉ SVD | 0,8218 ± 0,0051 | 0,8226 ± 0,0039 | 0,8218 | 113 |
 
-- **Không thể nói TabM hơn Logistic Regression**: chênh lệch nằm trong sai số (độ lệch chuẩn 0,002–0,005).
-- TabM hơn XGBoost ổn định khoảng 1,7–2,0 điểm F1 ở cả 3 seed.
-- Đặc trưng phong cách vẫn thêm 0,4–1,2 điểm, nhưng bộ dò cho thấy chúng còn phản ánh một phần phong cách nguồn tin.
+- **Không thể nói TabM hơn Logistic Regression**: chênh lệch nằm trong sai số (độ lệch chuẩn 0,002–0,005; chênh 0,001 F1).
+- TabM hơn XGBoost ổn định khoảng 1,8–2,1 điểm F1 ở cả 3 seed.
+- Đặc trưng phong cách vẫn thêm 0,7–1,3 điểm, nhưng bộ dò cho thấy chúng còn phản ánh một phần phong cách nguồn tin.
 - Thời gian tuyệt đối phụ thuộc tải của máy lúc chạy; chỉ nên so sánh tương đối.
 
 ### Quy mô dữ liệu
@@ -99,7 +99,7 @@ models/                        B_logreg.joblib, B_xgb.joblib, B_tabm.joblib
 reports/tabular/               summary.csv, runs.csv, importance, top_words, saved_models_test.csv
 ```
 
-## 6. Cách chạy (Python 3.12+; GPU NVIDIA cho XGBoost/TabM; chạy từ thư mục gốc)
+## 6. Cách chạy (Python 3.12+; dùng GPU NVIDIA nếu có, không thì chạy trên CPU; chạy từ thư mục gốc)
 ```
 pip install -r requirements.txt
 # (bộ v2 đã có sẵn trong data/clean_v2/. Chỉ khi muốn dựng lại: python scripts/build_dataset_v2.py,

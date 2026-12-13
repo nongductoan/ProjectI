@@ -1,5 +1,3 @@
-"""Hai mô hình bảng: XGBoost và TabM. Mỗi hàm nhận (Xtr, ytr, Xte, seed) và trả về
-(xác suất lớp Real của test, giây fit, giây predict, ghi chú)."""
 import time
 
 import numpy as np
@@ -7,10 +5,15 @@ from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import QuantileTransformer
 
 
+def _device() -> str:
+    import torch
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
 def run_xgboost(Xtr, ytr, Xte, seed, return_model=False):
     from xgboost import XGBClassifier
     m = XGBClassifier(n_estimators=400, max_depth=5, learning_rate=0.05, subsample=0.8,
-                      colsample_bytree=0.5, tree_method="hist", device="cuda",
+                      colsample_bytree=0.5, tree_method="hist", device=_device(),
                       random_state=seed, eval_metric="logloss")
     t0 = time.time(); m.fit(Xtr, ytr); fit = time.time() - t0
     t0 = time.time(); p = m.predict_proba(Xte)[:, 1]; pred = time.time() - t0
@@ -23,7 +26,7 @@ def run_tabm(Xtr, ytr, Xte, seed, lr=2e-3, wd=3e-4, batch=256, max_epochs=60, pa
     import torch.nn.functional as F
     from tabm import TabM
     torch.manual_seed(seed); np.random.seed(seed)
-    dev = torch.device("cuda")
+    dev = torch.device(_device())
     t0 = time.time()
     # Tách 10% train làm validation (dừng sớm); scaler fit trên phần train còn lại
     itr, iva = train_test_split(np.arange(len(Xtr)), test_size=0.1, stratify=ytr, random_state=seed)

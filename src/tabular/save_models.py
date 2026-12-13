@@ -1,6 +1,6 @@
 """Huấn luyện lần cuối rồi LƯU cả 3 mô hình để dự đoán mà không cần train lại.
 
-Chạy:  python -m src.tabular.save_models          (dùng đúng lần chia của seed 0, cần GPU, vài phút)
+Chạy:  python -m src.tabular.save_models          (dùng đúng lần chia của seed 0, vài phút; dùng GPU nếu có)
 Mỗi file gồm cả TF-IDF (+ SVD, + QuantileTransformer cho TabM) đã fit trên train:
   models/B_logreg.joblib   models/B_xgb.joblib   models/B_tabm.joblib
 Ngoài ra ghi vào reports/tabular/: saved_models_test.csv (kết quả trên tập test của seed 0, để kiểm tra),

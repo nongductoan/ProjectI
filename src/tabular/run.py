@@ -1,9 +1,9 @@
 """So sánh các mô hình trên bộ dữ liệu v2, 3 seed (0, 1, 2), chia train/test THEO NHÓM bài gần trùng:
   1. Logistic Regression + TF-IDF thưa (baseline)
-  2. XGBoost và TabM trên bảng đặc trưng, ở hai phiên bản: chỉ [SVD(TF-IDF) 200 cột] và [phong cách 19 | SVD 200]
+  2. XGBoost và TabM trên bảng đặc trưng, ở hai phiên bản: chỉ [SVD(TF-IDF) 200 cột] và [phong cách 9 | SVD 200]
 Hai phiên bản giúp biết đặc trưng phong cách còn đóng góp gì sau khi đã xoá dấu vết nguồn tin.
 
-Chạy:  python -m src.tabular.run                     (đầy đủ, 3 seed, cần GPU)
+Chạy:  python -m src.tabular.run                     (đầy đủ, 3 seed; dùng GPU nếu có, không thì CPU)
        python -m src.tabular.run --seeds 0 --quick   (chạy thử nhanh)
 Kết quả ghi dần vào reports/tabular/runs.csv (chạy lại sẽ bỏ qua phần đã xong) và tổng hợp vào summary.csv.
 Mọi bước học từ dữ liệu (TF-IDF, SVD, scaler) chỉ fit trên train rồi transform test.

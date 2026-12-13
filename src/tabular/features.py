@@ -1,4 +1,4 @@
-"""Biến mỗi bài báo thành một hàng số: [phong cách (19) | SVD(TF-IDF) (200)].
+"""Biến mỗi bài báo thành một hàng số: [phong cách (9) | SVD(TF-IDF) (200)].
 
 Tất cả bước "học từ dữ liệu" (TF-IDF, SVD, QuantileTransformer) chỉ fit trên train.
 Đặc trưng phong cách không có bước học nên tính một lần cho toàn bộ văn bản (không rò rỉ).
@@ -15,17 +15,13 @@ from src.config import ROOT
 
 CACHE = ROOT / "data" / "tabular_cache"
 DATASET_V2 = ROOT / "data" / "clean_v2" / "en_v2.csv"
-STYLE_COLS = ["n_chars", "n_words", "n_sents", "n_excl", "n_quest", "quote_ratio", "upper_ratio",
-              "digit_ratio", "caps_run_words", "avg_word_len", "words_per_sent",
-              "type_token_ratio", "sent_len_std", "comma_ratio", "colon_semicolon_ratio", "paren_ratio",
-              "dash_ratio", "long_word_ratio", "capitalized_word_ratio"]
+STYLE_COLS = ["n_chars", "n_sents", "digit_ratio", "avg_word_len", "words_per_sent", "type_token_ratio",
+              "sent_len_std", "comma_ratio", "long_word_ratio"]
 TFIDF_KW = dict(ngram_range=(1, 2), max_features=30000, sublinear_tf=True, min_df=2)
 SVD_DIM = 200
 
 _WORD = re.compile(r"[A-Za-z0-9']+")
 _SENT = re.compile(r"[.!?]+(?:\s|$)")
-_CAPS = re.compile(r"\b[A-Z]{2,}\b")
-_CAPS_RUN = re.compile(r"\b[A-Z]{2,}(?:\s+[A-Z]{2,})+\b")
 
 
 def load_data() -> pd.DataFrame:
@@ -47,32 +43,24 @@ def style_features(texts) -> np.ndarray:
         words = _WORD.findall(t)
         n_words = max(len(words), 1)
         n_sents = max(len(_SENT.findall(t)), 1)
-        letters = sum(c.isalpha() for c in t)
-        run_words = sum(len(m.group(0).split()) for m in _CAPS_RUN.finditer(t))
         sent_lens = [len(_WORD.findall(x)) for x in _SENT.split(t) if x.strip()] or [0]
         rows.append([
-            len(t), len(words), n_sents, t.count("!"), t.count("?"),
-            (t.count('"') + t.count("“") + t.count("”")) / n_chars,
-            sum(c.isupper() for c in t) / max(letters, 1),
+            len(t),
+            n_sents,
             sum(c.isdigit() for c in t) / n_chars,
-            run_words,
             sum(len(w) for w in words) / n_words,
             n_words / n_sents,
-            len({w.lower() for w in words}) / n_words,                          # đa dạng từ vựng
-            float(np.std(sent_lens)),                                           # độ lệch độ dài câu
+            len({w.lower() for w in words}) / n_words,   # đa dạng từ vựng
+            float(np.std(sent_lens)),                    # độ lệch độ dài câu
             t.count(",") / n_chars,
-            (t.count(":") + t.count(";")) / n_chars,
-            (t.count("(") + t.count(")")) / n_chars,
-            (t.count("-") + t.count("—") + t.count("–")) / n_chars,
-            sum(len(w) >= 7 for w in words) / n_words,                          # tỉ lệ từ dài
-            sum(w[0].isupper() for w in words) / n_words,                       # tỉ lệ từ viết hoa đầu
+            sum(len(w) >= 7 for w in words) / n_words,   # tỉ lệ từ dài
         ])
     return np.asarray(rows, dtype=np.float32)
 
 
 def get_style(df) -> np.ndarray:
     f = CACHE / "style_v2.npy"
-    if f.exists() and len(np.load(f, mmap_mode="r")) == len(df):
+    if f.exists() and np.load(f, mmap_mode="r").shape == (len(df), len(STYLE_COLS)):
         return np.load(f)
     X = style_features(df["text"].tolist())
     np.save(f, X)
