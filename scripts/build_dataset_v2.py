@@ -80,7 +80,6 @@ def main():
     df = df.dropna(subset=["text"]).reset_index(drop=True)
     print(f"Sau bước 1-3 (cửa sổ {N_WORDS} từ): {len(df)} bài {df.label.value_counts().to_dict()}", flush=True)
 
-    # Bước 4: cân bằng chủ đề (phân cụm không dùng nhãn)
     vec = TfidfVectorizer(stop_words="english", min_df=10, max_features=30000, sublinear_tf=True)
     X = vec.fit_transform(df.text)
     Z = TruncatedSVD(100, random_state=SEED).fit_transform(X)
@@ -97,7 +96,6 @@ def main():
     print(f"Sau cân bằng chủ đề: {len(df)} bài {df.label.value_counts().to_dict()} | cụm bị loại (cụm, Fake, Real): {dropped}",
           flush=True)
 
-    # Bước 5: nhóm bài gần trùng
     T = TfidfVectorizer(stop_words="english", min_df=3, sublinear_tf=True).fit_transform(df.text)
     n, rows, cols = T.shape[0], [], []
     for i in range(0, n, 2000):

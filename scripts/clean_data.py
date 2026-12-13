@@ -1,5 +1,13 @@
+"""Làm sạch bộ dữ liệu Misinfo (tiếng Anh) trước khi chạy build_dataset_v2.py.
+
+Chạy:  python scripts/clean_data.py
+Đầu vào : data/data_new/DataSet_Misinfo_TRUE.csv và DataSet_Misinfo_FAKE.csv (không kèm theo project)
+Đầu ra  : data/clean/en_misinfo_clean.csv (cột text, label; 1 là tin thật, 0 là tin giả)
+
+Tên hãng tin, chân trang, chú thích ảnh... chỉ xuất hiện ở một trong hai nhãn, nên bị xoá để mô hình
+học từ nội dung thay vì nhận ra nguồn. Hàm clean_en cũng được predict.py dùng cho văn bản nhập vào demo.
+"""
 import re
-import sys
 import unicodedata
 from pathlib import Path
 
@@ -8,42 +16,25 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "data"
 OUT = RAW / "clean"
-MIN_WORDS = 10             # ngưỡng mặc định của dedup (bài ngắn hơn 10 từ thường chỉ là một cái link)
-MISINFO_MIN_WORDS = 50     # riêng bộ Misinfo dùng ngưỡng 50 từ, lý do ghi ở hàm clean_all_misinfo
+MIN_WORDS = 10
+MISINFO_MIN_WORDS = 50
 
-# ---------------------------------------------------------------- Phần dùng chung
 URL = re.compile(r"https?://\S+|www\.\S+|pic\.twitter\.com/\S+")
 
 
-SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")   # tách câu ở chỗ có dấu chấm, chấm hỏi, chấm than
+SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
 # Nếu hơn 3 bài có phần cuối giống hệt nhau thì đó thường là chân trang chung của website,
 # chứ không phải bài bị trùng. Xem hàm dedup.
 MAX_TAIL_GROUP = 3
 
 
 def finish(text: str) -> str:
-    """Làm sạch bộ dữ liệu tiếng Anh Misinfo trước khi đưa vào build_dataset_v2.py.
-
-Cách chạy:
-    python scripts/clean_data.py
-
-Đầu vào : data/data_new/DataSet_Misinfo_TRUE.csv và DataSet_Misinfo_FAKE.csv (không kèm theo project)
-Đầu ra  : data/clean/en_misinfo_clean.csv   (hai cột: text và label, 1 là tin thật, 0 là tin giả)
-
-Ý tưởng chính: nhiều chi tiết như tên hãng tin, chân trang, chú thích ảnh, chữ ký tác giả...
-chỉ xuất hiện ở MỘT trong hai nhãn. Nếu để nguyên, model sẽ học thuộc mấy chi tiết đó
-(kiểu "có chữ Reuters là tin thật") thay vì học nội dung bài. Nên phải xoá chúng đi.
-Hàm clean_en cũng được predict.py dùng cho văn bản người dùng nhập vào demo.
-"""
+    """Gộp mọi khoảng trắng và xuống dòng thành một dấu cách."""
     return " ".join(text.split())
 
 
 def drop_sentences(text: str, pattern: re.Pattern) -> str:
-    """Bỏ nguyên những câu có chứa pattern.
-
-    Lúc đầu mình viết một regex dài để tìm và xoá câu, nhưng nó chạy rất chậm với bài dài
-    (phải quét đi quét lại). Tách câu ra trước rồi lọc từng câu thì nhanh hơn hẳn.
-    """
+    """Bỏ nguyên những câu có chứa pattern (tách câu rồi lọc nhanh hơn dùng một regex dài)."""
     lines = []
     for line in text.split("\n"):
         lines.append(" ".join(s for s in SENT_SPLIT.split(line) if not pattern.search(s)))
@@ -56,23 +47,19 @@ def dedup(df: pd.DataFrame, name: str, min_words: int = MIN_WORDS) -> pd.DataFra
     Coi là trùng khi:
       - giống nhau ở 150 ký tự ĐẦU, hoặc
       - giống nhau ở 150 ký tự CUỐI, nhưng chỉ khi nhóm đó có không quá MAX_TAIL_GROUP bài.
-        (Có những trang mà bài nào cũng kết thúc bằng cùng một đoạn chân trang. Lần đầu không
-        có giới hạn này, mình đã lỡ xoá 111/112 bài của tingia.gov.vn.)
+        (Nhiều trang có bài nào cũng kết thúc bằng cùng một đoạn chân trang, nên nhóm lớn hơn không tính là trùng.)
     Việc bỏ trùng phải làm TRƯỚC khi chia train/test, nếu không cùng một bài có thể vừa nằm
     trong train vừa nằm trong test, làm điểm số cao giả tạo.
     """
     n0 = len(df)
     df = df[df["text"].str.split().str.len() >= min_words].copy()
     n1 = len(df)
-    # Chuẩn hoá trước khi so: chữ thường, bỏ dấu câu, để vài khác biệt nhỏ không làm sót bài trùng
     norm = df["text"].str.lower().str.replace(r"\W+", " ", regex=True).str.strip()
     for key, max_group in ((norm.str[:150], None), (norm.str[-150:], MAX_TAIL_GROUP)):
         key = key.loc[df.index]
-        size = key.map(key.value_counts())   # mỗi bài nằm trong nhóm bao nhiêu bài giống nó
+        size = key.map(key.value_counts())
         in_scope = size > 1 if max_group is None else (size > 1) & (size <= max_group)
-        # Nhóm trùng mà nhãn khác nhau thì không biết nhãn nào đúng, bỏ cả nhóm
         conflict = in_scope & (df.groupby(key)["label"].transform("nunique") > 1)
-        # Còn lại thì mỗi nhóm chỉ giữ bài đầu tiên
         dup = in_scope & key.duplicated()
         df = df[~(conflict | dup)]
     df = df.reset_index(drop=True)
@@ -81,15 +68,12 @@ def dedup(df: pd.DataFrame, name: str, min_words: int = MIN_WORDS) -> pd.DataFra
     return df
 
 
-# ---------------------------------------------------------------- Tiếng Anh
 # Phần mở đầu "WASHINGTON (Reuters) - " hoặc "(Reuters) - " của tin Reuters.
 # Chỉ riêng chữ "Reuters" thôi đã đủ để đoán đúng 99,35% nếu không xoá.
 EN_PREFIX = re.compile(r"^.{0,80}?\(Reuters\)\s*-\s*")
-# Câu nào có tên Reuters, đoạn miễn trừ trách nhiệm, hay kiểu trình bày riêng của Reuters thì bỏ cả câu
 EN_DROP = re.compile(r"Reuters|SAP had no editorial|opinions expressed are|"
                      r"verified Twitter accounts|@realDonaldTrump and @POTUS", re.I)
 # Câu "rác" của website: kêu gọi chia sẻ, theo dõi mạng xã hội, giới thiệu tác giả, bản tin email...
-# Mấy câu này mình tìm ra bằng cách đếm những câu lặp lại nhiều nhất trong từng nhãn.
 EN_BOILER = re.compile(
     r"follow (us|him|her|me|[A-Z]\w+ [A-Z]\w+) on (twitter|facebook)|like and share|share this|"
     r"share on (facebook|twitter)|bookmark the permalink|rss 2\.0|help spread the word|stay updated|"
@@ -113,8 +97,8 @@ EN_RULES = [
     (re.compile(r"\bVia\s*:[^\n]*", re.I), " "),
     (re.compile(r"Getty Images?", re.I), " "),
     (re.compile(r"21st Century Wire|21WIRE", re.I), " "),
-    (re.compile(r"@\w+"), " "),                          # tên tài khoản Twitter
-    (re.compile(r"\b(READ MORE|Read more|SUBSCRIBE)\b\s*:?[^.\n]*", re.I), " "),  # lời mời đọc thêm, đăng ký
+    (re.compile(r"@\w+"), " "),
+    (re.compile(r"\b(READ MORE|Read more|SUBSCRIBE)\b\s*:?[^.\n]*", re.I), " "),
     (re.compile(r"\bSource\s*:[^\n]*", re.I), " "),
     # Phần còn sót lại của tweet được nhúng vào bài, dạng "... pic. twitter Tên ( ) March 12, 2017"
     (re.compile(r"(https?\s*)?pic\s*\.\s*twitter[^()\n]{0,80}\(\s*\)\s*[A-Z][a-z]+ \d{1,2}, \d{4}"), " "),
@@ -166,7 +150,6 @@ def clean_en(text: str) -> str:
     return finish(text)
 
 
-# ---------------------------------------------------------------- Chạy chương trình
 MIN_ENGLISH_RATIO = 0.10   # nếu dưới 10% số từ là từ thông dụng tiếng Anh thì coi là bài tiếng nước ngoài
 
 
@@ -179,14 +162,12 @@ def english_ratio(text: str) -> float:
 
 
 def clean_all_misinfo():
-    # 5. Bộ Misinfo Superset, dữ liệu chính của project.
-    #    Bộ này đã chứa sẵn ISOT và fake_or_real_news.csv, nên KHÔNG được gộp thêm 2 bộ đó vào.
+    # Bộ Misinfo đã chứa sẵn ISOT và fake_or_real_news.csv, nên không gộp thêm hai bộ đó.
     src = RAW / "data_new"
     df = pd.concat([pd.read_csv(src / "DataSet_Misinfo_TRUE.csv").assign(label=1),
                     pd.read_csv(src / "DataSet_Misinfo_FAKE.csv").assign(label=0)], ignore_index=True)
-    df = df.dropna(subset=["text"])    # có 29 dòng trống trong file TRUE
+    df = df.dropna(subset=["text"])
     df["text"] = df["text"].map(clean_en)
-    # Bỏ bài không phải tiếng Anh (có khoảng 560 bài tiếng Pháp, Đức... và đều nằm ở lớp tin giả)
     eng = df["text"].map(english_ratio) >= MIN_ENGLISH_RATIO
     print(f"[misinfo] bỏ {(~eng).sum()} bài không phải tiếng Anh")
     df = df[eng]

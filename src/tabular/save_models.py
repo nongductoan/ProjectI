@@ -36,7 +36,6 @@ def main():
     Tte = vec.transform(texts[idx_te])
     rows = []
 
-    # 1. Logistic Regression + TF-IDF
     lr = LogisticRegression(C=BASELINE_PARAMS["logreg_c"], max_iter=1000).fit(Ttr, ytr)
     joblib.dump(Pipeline([("tfidf", vec), ("clf", lr)]), MODEL_DIR / "B_logreg.joblib")
     rows.append(dict(model="Logistic Regression", **metrics(yte, lr.predict_proba(Tte)[:, 1])))
@@ -46,7 +45,7 @@ def main():
                   "real_word": vocab[o[::-1][:40]], "real_weight": coef[o[::-1][:40]].round(3)}
                  ).to_csv(out_dir / "top_words_logreg.csv", index=False)
 
-    # 2-3. Bảng [phong cách | SVD] cho XGBoost và TabM
+    # Bảng [phong cách | SVD] cho XGBoost và TabM
     svd = TruncatedSVD(n_components=F.SVD_DIM, random_state=SEED).fit(Ttr)
     Xtr = np.hstack([style[idx_tr], svd.transform(Ttr).astype(np.float32)])
     Xte = np.hstack([style[idx_te], svd.transform(Tte).astype(np.float32)])

@@ -17,7 +17,6 @@ CACHE = ROOT / "data" / "tabular_cache"
 DATASET_V2 = ROOT / "data" / "clean_v2" / "en_v2.csv"
 STYLE_COLS = ["n_chars", "n_words", "n_sents", "n_excl", "n_quest", "quote_ratio", "upper_ratio",
               "digit_ratio", "caps_run_words", "avg_word_len", "words_per_sent",
-              # 8 cột mở rộng
               "type_token_ratio", "sent_len_std", "comma_ratio", "colon_semicolon_ratio", "paren_ratio",
               "dash_ratio", "long_word_ratio", "capitalized_word_ratio"]
 TFIDF_KW = dict(ngram_range=(1, 2), max_features=30000, sublinear_tf=True, min_df=2)

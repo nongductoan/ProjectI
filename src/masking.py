@@ -1,18 +1,6 @@
-"""Hàm che dùng cho bản B.
+"""Danh sách tên báo, tháng, năm, ngày trong tuần dùng để xoá dấu vết nguồn tin (build_dataset_v2.py import các regex ở đây).
 
-Ý tưởng: một bài báo không đúng hay sai chỉ vì nó đăng trên Breitbart hay Reuters, hay vì nó
-viết năm 2016. Nhưng model lại rất hay dựa vào mấy chi tiết đó. Vì vậy ở bản B, mình thay chúng
-bằng một từ chung để model không dùng được nữa:
-  - tên báo, hãng tin      thành  xxmedia
-  - năm (1990 đến 2029)     thành  xxyear   (dữ liệu dồn vào 2016-2017 nên model dễ học theo năm)
-  - tên tháng               thành  xxmonth
-  - ngày trong tuần         thành  xxweekday (hãng tin hay viết "on Tuesday", model học theo thói quen này)
-
-Hàm mask_text được gắn thẳng vào TF-IDF (tham số preprocessor), nên nó được lưu cùng model.
-Nhờ vậy lúc train, lúc test hay lúc app dự đoán đều tự động che giống hệt nhau, không sợ quên.
-
-Từ thay thế có thêm chữ "xx" ở đầu để không bị trùng với từ thật,
-ví dụ "media" trong "mainstream media" vẫn là một từ có nghĩa.
+Hàm mask_text thay các chi tiết đó bằng một từ chung (xxmedia, xxyear...) và hiện không nằm trong quy trình chính.
 """
 import re
 
