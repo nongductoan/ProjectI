@@ -1,22 +1,3 @@
-"""Làm sạch toàn bộ dữ liệu (cả tiếng Việt lẫn tiếng Anh) trước khi đưa vào train.
-
-Cách chạy:
-    python scripts/clean_data.py            làm sạch tất cả (khoảng 10 phút, riêng misinfo mất ~9 phút)
-    python scripts/clean_data.py misinfo    chỉ làm bộ Misinfo (các lựa chọn khác: vi, en, health)
-
-File gốc trong data/ được giữ nguyên, kết quả ghi ra thư mục data/clean/:
-    en_misinfo_clean.csv    dữ liệu chính để train (bộ Misinfo Superset)
-    en_health_test.csv      300 bài tin y tế từ CoAID, chia đều 2 lớp, CHỈ dùng để test
-    en_clean.csv            bộ ISOT (đã nằm sẵn trong Misinfo nên giờ không dùng nữa)
-    vi_clean.csv            bộ tiếng Việt chính
-    vi_vnexpress_test.csv   bài VnExpress, file gốc ghi nhãn 0 nhưng thực ra là tin thật nên sửa thành 1
-    vi_tingia.csv           bài từ tingia.gov.vn (đây là bài đính chính, không nên coi là tin giả)
-File nào cũng chỉ có 2 cột: text và label (1 là tin thật, 0 là tin giả).
-
-Ý tưởng chính: nhiều chi tiết như tên hãng tin, chân trang, chú thích ảnh, chữ ký tác giả...
-chỉ xuất hiện ở MỘT trong hai nhãn. Nếu để nguyên, model sẽ học thuộc mấy chi tiết đó
-(kiểu "có chữ Reuters là tin thật") thay vì học nội dung bài. Nên phải xoá chúng đi.
-"""
 import re
 import sys
 import unicodedata
@@ -27,13 +8,11 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "data"
 OUT = RAW / "clean"
-MIN_WORDS = 10             # bài ngắn hơn 10 từ thì bỏ (thường chỉ là một cái link)
+MIN_WORDS = 10             # ngưỡng mặc định của dedup (bài ngắn hơn 10 từ thường chỉ là một cái link)
 MISINFO_MIN_WORDS = 50     # riêng bộ Misinfo dùng ngưỡng 50 từ, lý do ghi ở hàm clean_all_misinfo
 
 # ---------------------------------------------------------------- Phần dùng chung
 URL = re.compile(r"https?://\S+|www\.\S+|pic\.twitter\.com/\S+")
-MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")          # link kiểu markdown [chữ](link), chỉ giữ lại phần chữ
-SPACES = re.compile(r"[ \t]+")
 
 
 SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")   # tách câu ở chỗ có dấu chấm, chấm hỏi, chấm than
@@ -43,7 +22,19 @@ MAX_TAIL_GROUP = 3
 
 
 def finish(text: str) -> str:
-    """Gộp mọi khoảng trắng và xuống dòng thành một dấu cách duy nhất."""
+    """Làm sạch bộ dữ liệu tiếng Anh Misinfo trước khi đưa vào build_dataset_v2.py.
+
+Cách chạy:
+    python scripts/clean_data.py
+
+Đầu vào : data/data_new/DataSet_Misinfo_TRUE.csv và DataSet_Misinfo_FAKE.csv (không kèm theo project)
+Đầu ra  : data/clean/en_misinfo_clean.csv   (hai cột: text và label, 1 là tin thật, 0 là tin giả)
+
+Ý tưởng chính: nhiều chi tiết như tên hãng tin, chân trang, chú thích ảnh, chữ ký tác giả...
+chỉ xuất hiện ở MỘT trong hai nhãn. Nếu để nguyên, model sẽ học thuộc mấy chi tiết đó
+(kiểu "có chữ Reuters là tin thật") thay vì học nội dung bài. Nên phải xoá chúng đi.
+Hàm clean_en cũng được predict.py dùng cho văn bản người dùng nhập vào demo.
+"""
     return " ".join(text.split())
 
 
@@ -67,7 +58,6 @@ def dedup(df: pd.DataFrame, name: str, min_words: int = MIN_WORDS) -> pd.DataFra
       - giống nhau ở 150 ký tự CUỐI, nhưng chỉ khi nhóm đó có không quá MAX_TAIL_GROUP bài.
         (Có những trang mà bài nào cũng kết thúc bằng cùng một đoạn chân trang. Lần đầu không
         có giới hạn này, mình đã lỡ xoá 111/112 bài của tingia.gov.vn.)
-
     Việc bỏ trùng phải làm TRƯỚC khi chia train/test, nếu không cùng một bài có thể vừa nằm
     trong train vừa nằm trong test, làm điểm số cao giả tạo.
     """
@@ -89,58 +79,6 @@ def dedup(df: pd.DataFrame, name: str, min_words: int = MIN_WORDS) -> pd.DataFra
     print(f"[{name}] {n0} bài -> bỏ {n0 - n1} bài < {min_words} từ -> "
           f"bỏ {n1 - len(df)} bài trùng/gần trùng/mâu thuẫn -> còn {len(df)}")
     return df
-
-
-# ---------------------------------------------------------------- Tiếng Việt
-# Mỗi dòng là một cặp (mẫu cần tìm, thay bằng gì). Phần lớn là thay bằng dấu cách, tức là xoá đi.
-VI_RULES = [
-    # Chân trang "Có thể bạn quan tâm:" và cả danh sách bài liên quan phía sau, cắt bỏ hết.
-    # Câu này xuất hiện ở hơn 3.000 tin giả nhưng gần như không có ở tin thật.
-    (re.compile(r"Có thể bạn quan tâm\s*:?.*", re.S | re.I), " "),
-    (re.compile(r"Nội dung chính", re.I), " "),
-    # Chú thích ảnh như "Ảnh: Bệnh viện ...", "Ảnh minh họa: ...", xoá tới hết câu
-    (re.compile(r"Ảnh( minh hoạ| minh họa)?\s*:[^.\n]*", re.I), " "),
-    # Ghi nguồn dịch kiểu "(Theo Times of India)", có khi bị dính chữ "(TheoTimes of India)"
-    (re.compile(r"\(\s*Theo[^)\n]{0,80}\)", re.I), " "),
-    (re.compile(r"\*?\s*Tên (người bệnh|nhân vật|bệnh nhân)[^.\n]*đã được thay đổi\.?", re.I), " "),
-    (re.compile(r"<\s*url\s*>", re.I), " "),
-    # Mã nhúng video của trang Đại Kỷ Nguyên, dạng "Video hay videoinfo video3.dkn.tv 920b2d52f"
-    (re.compile(r"(Video hay\s*)?videoinfo\s+\S+\s+[0-9a-f]+", re.I), " "),
-    (re.compile(r"\bvideoinfo\b", re.I), " "),
-    (re.compile(r"Mục lục bài viết\s*(\[\s*hide\s*\])?", re.I), " "),  # mục lục tự động của trang web
-    (re.compile(r"(Chuyên mục [^,.\n]{0,30},\s*)?(thời báo\s*)?Đại Kỷ Nguyên", re.I), " "),
-    (re.compile(r"\(?\bt/h\b\)?", re.I), " "),          # chữ ký kiểu "Tên tác giả t/h" nằm giữa bài
-    (re.compile(r"\bTheo\s*VnExpress\b,?", re.I), " "),  # dòng ghi nguồn
-    (re.compile(r"(hình ảnh\s*)?getty( images)?", re.I), " "),
-    (re.compile(r"\b[\w-]+(\.[\w-]+)*\.(tv|com|vn|net|org)\b\S*", re.I), " "),  # tên miền đứng trơ trọi
-    (re.compile(r"[#*>|`~]+"), " "),                    # ký tự định dạng markdown
-]
-# Những câu cần bỏ nguyên câu: ghi chú "một số thông tin có thể đã lỗi thời" của bài cũ,
-# và chữ tiếng Anh của trình phát video bị lẫn vào nội dung bài.
-VI_DROP = re.compile(r"một số thông tin có thể đã lỗi thời|dialog window|modal window|"
-                     r"Escape will cancel", re.I)
-# Dòng chữ ký tác giả ngắn ở cuối bài, ví dụ "Hoàng Kỳ (T/h)", "Kiên Định t/h", "... biên dịch"
-VI_SIGNATURE = re.compile(r"(t/h|tổng hợp|biên dịch|lược dịch)\W*$", re.I)
-
-
-def clean_vi(text: str) -> str:
-    """Làm sạch một bài tiếng Việt."""
-    # Chuẩn hoá bảng mã Unicode, để cùng một chữ có dấu không bị lưu thành 2 kiểu khác nhau
-    text = unicodedata.normalize("NFC", str(text))
-    text = MD_LINK.sub(r"\1", text)
-    text = URL.sub(" ", text)
-    # Một số nguồn đã tách từ sẵn bằng dấu gạch dưới ("chính_phủ"). Kiểu này chiếm 34% tin giả
-    # nhưng chỉ 7% tin thật, nên phải bỏ đi, không thì model học luôn dấu "_".
-    text = text.replace("_", " ")
-    text = drop_sentences(text, VI_DROP)
-    for pattern, repl in VI_RULES:
-        text = pattern.sub(repl, text)
-    lines = [SPACES.sub(" ", l).strip() for l in text.split("\n")]
-    lines = [l for l in lines if l]
-    # Dòng cuối mà ngắn (8 từ trở xuống) và trông giống chữ ký thì bỏ, có thể bỏ nhiều dòng liền
-    while lines and len(lines[-1].split()) <= 8 and VI_SIGNATURE.search(lines[-1]):
-        lines.pop()
-    return finish(" ".join(lines))
 
 
 # ---------------------------------------------------------------- Tiếng Anh
@@ -229,60 +167,6 @@ def clean_en(text: str) -> str:
 
 
 # ---------------------------------------------------------------- Chạy chương trình
-def main(langs):
-    OUT.mkdir(exist_ok=True)
-    if "vi" in langs:
-        clean_all_vi()
-    if "en" in langs:
-        clean_all_en()
-    if "misinfo" in langs:
-        clean_all_misinfo()
-    if "health" in langs:
-        clean_all_health()
-    # In tóm tắt số bài mỗi nhãn của tất cả file đầu ra để kiểm tra nhanh
-    for f in sorted(OUT.glob("*.csv")):
-        d = pd.read_csv(f)
-        c = d["label"].value_counts().sort_index().to_dict()
-        print(f"{f.name:24s} {len(d):6d} bài | giả(0)={c.get(0, 0)} thật(1)={c.get(1, 0)}")
-
-
-def clean_all_vi():
-    # 1. Bộ tiếng Việt chính. Dùng file gốc data_vi.csv thay vì bản đã làm sạch sẵn,
-    #    vì file gốc còn giữ dấu xuống dòng, nhờ đó cắt dòng chữ ký cuối bài chính xác hơn.
-    vi = pd.read_csv(RAW / "data_vi.csv")
-    vi["text"] = vi["text"].map(clean_vi)
-    vi = dedup(vi[["text", "label"]], "vi")
-    vi.to_csv(OUT / "vi_clean.csv", index=False, encoding="utf-8")
-
-    # 2. Bài VnExpress: đều là tin thật nhưng file gốc lại ghi nhãn 0, nên sửa hết thành 1.
-    #    File này dùng làm tập test bên ngoài.
-    vne = pd.read_csv(RAW / "real_vnexpress.csv")
-    print(f"[vnexpress] nhãn gốc: {vne['label'].value_counts().to_dict()} -> đặt toàn bộ = 1")
-    vne = vne.assign(text=vne["text"].map(clean_vi), label=1)[["text", "label"]]
-    vne = dedup(vne, "vnexpress")
-    # Bỏ những bài trùng với bộ chính, để tập test này đúng là "chưa từng thấy"
-    key = lambda s: s.str.lower().str.replace(r"\W+", " ", regex=True).str.strip().str[:150]
-    overlap = key(vne["text"]).isin(set(key(vi["text"])))
-    print(f"[vnexpress] bỏ {overlap.sum()} bài trùng với vi_clean")
-    vne[~overlap].to_csv(OUT / "vi_vnexpress_test.csv", index=False, encoding="utf-8")
-
-    # 3. Bài từ tingia.gov.vn: bỏ các trang chuyên mục (link không kết thúc bằng .html),
-    #    bỏ chữ "Chia sẻ" của nút chia sẻ bị lẫn vào đầu bài, rồi ghép tiêu đề với nội dung.
-    tg = pd.read_csv(RAW / "tingia_fake.csv", encoding="utf-8-sig")
-    tg = tg[tg["url"].str.endswith(".html")]
-    content = tg["content"].str.replace(r"^\s*Chia sẻ\s*", "", regex=True)
-    tg = pd.DataFrame({"text": (tg["title"] + ". " + content).map(clean_vi), "label": tg["label"]})
-    dedup(tg, "tingia").to_csv(OUT / "vi_tingia.csv", index=False, encoding="utf-8")
-
-
-def clean_all_en():
-    # 4. Bộ ISOT. Giờ không dùng nữa vì nó đã nằm trong Misinfo, giữ lại để tham khảo.
-    en = pd.read_csv(RAW / "data_en.csv", encoding="utf-8-sig")
-    en["text"] = en["text"].map(clean_en)
-    en = dedup(en[["text", "label"]], "en")
-    en.to_csv(OUT / "en_clean.csv", index=False, encoding="utf-8")
-
-
 MIN_ENGLISH_RATIO = 0.10   # nếu dưới 10% số từ là từ thông dụng tiếng Anh thì coi là bài tiếng nước ngoài
 
 
@@ -309,38 +193,16 @@ def clean_all_misinfo():
     # Dùng ngưỡng 50 từ vì tin giả có rất nhiều bình luận ngắn (17,7% số bài dưới 50 từ,
     # trong khi tin thật chỉ 3,5%). Để lại thì model sẽ học "bài ngắn là tin giả".
     df = dedup(df[["text", "label"]], "misinfo", min_words=MISINFO_MIN_WORDS)
+    OUT.mkdir(exist_ok=True)
     df.to_csv(OUT / "en_misinfo_clean.csv", index=False, encoding="utf-8")
 
 
-def clean_all_health():
-    # 6. CoAID (tin y tế về COVID-19). Chỉ dùng làm tập test, không train, vì:
-    #    tin giả dùng được quá ít (167 bài) và nội dung bài nào cũng bị cắt còn dưới 100 từ.
-    import glob
-    parts = []
-    for f in glob.glob(str(RAW / "data_new" / "News*COVID-19*.csv")):
-        if "tweet" in f:            # bỏ các file tweet và trả lời tweet, chỉ lấy file bài báo
-            continue
-        d = pd.read_csv(f)
-        parts.append(pd.DataFrame({"text": d["content"], "label": 0 if "Fake" in f else 1}))
-    df = pd.concat(parts, ignore_index=True).dropna(subset=["text"])
-    df["text"] = df["text"].astype(str).map(clean_en)
-    # Ngưỡng 50 từ ở đây còn giúp loại các trang lỗi lúc thu thập dữ liệu,
-    # kiểu "this website is using a security service to protect itself..."
-    df = dedup(df, "health", min_words=MISINFO_MIN_WORDS)
-    # Bỏ bài nào lỡ trùng với dữ liệu train
-    train_path = OUT / "en_misinfo_clean.csv"
-    if train_path.exists():
-        key = lambda s: s.str.lower().str.replace(r"\W+", " ", regex=True).str.strip().str[:150]
-        overlap = key(df["text"]).isin(set(key(pd.read_csv(train_path)["text"])))
-        print(f"[health] bỏ {overlap.sum()} bài trùng với en_misinfo_clean")
-        df = df[~overlap]
-    # Cân bằng 2 lớp: lấy ngẫu nhiên số tin thật bằng đúng số tin giả, để đoán bừa chỉ được 50%
-    n = df["label"].value_counts().min()
-    df = df.groupby("label", group_keys=False).sample(n=n, random_state=42).reset_index(drop=True)
-    df.to_csv(OUT / "en_health_test.csv", index=False, encoding="utf-8")
+def main():
+    clean_all_misinfo()
+    d = pd.read_csv(OUT / "en_misinfo_clean.csv")
+    c = d["label"].value_counts().sort_index().to_dict()
+    print(f"en_misinfo_clean.csv {len(d):6d} bài | giả(0)={c.get(0, 0)} thật(1)={c.get(1, 0)}")
 
 
 if __name__ == "__main__":
-    # Có thể chọn chạy riêng từng phần: vi, en, misinfo, health.
-    # Lưu ý chạy health SAU misinfo, vì health cần file en_misinfo_clean.csv để lọc bài trùng.
-    main(sys.argv[1:] or ["vi", "en", "misinfo", "health"])
+    main()
