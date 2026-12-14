@@ -1,9 +1,10 @@
 [theme]
 base = "light"
-primaryColor = "#4f46e5"
-backgroundColor = "#f6f7fb"
-secondaryBackgroundColor = "#eceef6"
-textColor = "#1f2937"
+primaryColor = "#9e2b1f"
+backgroundColor = "#f7f4ee"
+secondaryBackgroundColor = "#efeae0"
+textColor = "#231d18"
+baseRadius = "none"
 
 [client]
 toolbarMode = "minimal"

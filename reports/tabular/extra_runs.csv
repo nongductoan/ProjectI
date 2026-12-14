@@ -1,0 +1,7 @@
+﻿seed,exp,accuracy,precision_fake,recall_fake,f1_fake,f1_macro
+0,LR phong cách+SVD,0.8253,0.8204,0.833,0.8267,0.8253
+0,LR TF-IDF bỏ từ tường thuật,0.8426,0.8442,0.8402,0.8422,0.8426
+1,LR phong cách+SVD,0.8392,0.8387,0.8399,0.8393,0.8392
+1,LR TF-IDF bỏ từ tường thuật,0.8481,0.8515,0.8432,0.8473,0.8481
+2,LR phong cách+SVD,0.8215,0.8173,0.8283,0.8228,0.8215
+2,LR TF-IDF bỏ từ tường thuật,0.8425,0.8361,0.8519,0.844,0.8424
